@@ -5,9 +5,11 @@ import { OpenAIModel } from "./models/openai.js";
 import { createOfflineModel } from "./models/scripted.js";
 import { exampleTools } from "./tools/index.js";
 
-const usage = `Usage: npm run agent -- [--offline] [--max-steps N] [--trace [json]] "question"
+const usage = `Usage: npm run agent -- [--offline] [--system TEXT] [--max-steps N] [--max-tokens N] [--trace [json]] "question"
   --offline       Scripted arithmetic demo; no API key or network
+  --system TEXT   Optional system prompt prepended to the conversation
   --max-steps N   Maximum model calls (default: 8)
+  --max-tokens N  Optional total token budget guardrail
   --trace         Print the trace as a JSON array to stderr
   --trace json    Print the full run result as JSON to stdout
   --help          Show this help`;
@@ -28,7 +30,9 @@ async function main() {
     options: {
       offline: { type: "boolean" }, trace: { type: "boolean" },
       "json-trace": { type: "boolean" }, help: { type: "boolean" },
+      system: { type: "string" },
       "max-steps": { type: "string", default: "8" },
+      "max-tokens": { type: "string" },
     },
   });
   if (values.help) { console.log(usage); return; }
@@ -36,13 +40,23 @@ async function main() {
   if (!input) throw new Error(usage);
   const maxSteps = Number(values["max-steps"]);
   if (!Number.isSafeInteger(maxSteps) || maxSteps < 1) throw new Error("--max-steps must be a positive integer");
+  let maxTokens: number | undefined;
+  if (values["max-tokens"] !== undefined) {
+    maxTokens = Number(values["max-tokens"]);
+    if (!Number.isSafeInteger(maxTokens) || maxTokens < 1) throw new Error("--max-tokens must be a positive integer");
+  }
   const controller = new AbortController();
   const abort = () => controller.abort();
   process.once("SIGINT", abort);
   try {
     const result = await runAgent({
       model: values.offline ? createOfflineModel(input) : new OpenAIModel(),
-      tools: exampleTools, input, maxSteps, signal: controller.signal,
+      tools: exampleTools,
+      input,
+      ...(values.system ? { systemPrompt: values.system } : {}),
+      maxSteps,
+      ...(maxTokens !== undefined ? { maxTokens } : {}),
+      signal: controller.signal,
     });
     if (values["json-trace"]) console.log(JSON.stringify(result, null, 2));
     else {

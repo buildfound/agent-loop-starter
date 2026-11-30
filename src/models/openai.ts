@@ -11,6 +11,7 @@ export class OpenAIModel implements Model {
   async complete({ messages, tools, signal }: ModelRequest): Promise<ModelResponse> {
     this.client ??= new OpenAI(); // The official SDK reads OPENAI_API_KEY here.
     const conversation: ChatCompletionMessageParam[] = messages.map(message => {
+      if (message.role === "system") return { role: "system", content: message.content };
       if (message.role === "user") return { role: "user", content: message.content };
       if (message.role === "tool") return { role: "tool", tool_call_id: message.toolCallId, content: message.content };
       return {
@@ -25,7 +26,7 @@ export class OpenAIModel implements Model {
       };
     });
     const completion = await this.client.chat.completions.create({
-      model: this.model ?? process.env.OPENAI_MODEL ?? "gpt-4o-mini",
+      model: this.model ?? (process.env.OPENAI_MODEL || "gpt-4.1-mini"),
       messages: conversation,
       ...(tools.length ? {
         tools: tools.map(tool => ({ type: "function" as const, function: { ...tool, strict: false } })),
@@ -44,6 +45,13 @@ export class OpenAIModel implements Model {
     if (!toolCalls?.length && message.content === null) {
       throw new Error(message.refusal ?? "OpenAI returned no text or tool calls");
     }
-    return { content: message.content ?? "", ...(toolCalls?.length ? { toolCalls } : {}) };
+    const usage = completion.usage
+      ? { inputTokens: completion.usage.prompt_tokens, outputTokens: completion.usage.completion_tokens }
+      : undefined;
+    return {
+      content: message.content ?? "",
+      ...(toolCalls?.length ? { toolCalls } : {}),
+      ...(usage ? { usage } : {}),
+    };
   }
 }

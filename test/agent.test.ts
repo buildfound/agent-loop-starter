@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { setTimeout as delay } from "node:timers/promises";
 import { z } from "zod";
+import { withAbort } from "../src/abort.js";
 import { runAgent } from "../src/agent.js";
 import type { ModelResponse, ToolCall } from "../src/model.js";
 import { ScriptedModel } from "../src/models/scripted.js";
@@ -168,4 +170,119 @@ test("non-JSON tool output is fed back as an error", async () => {
   });
   assert.equal(result.trace[2]?.type, "tool_error");
   assert.equal(result.output, "recovered");
+});
+
+test("systemPrompt prepends a system message before the user input", async () => {
+  const model = new ScriptedModel([
+    ({ messages }) => {
+      assert.deepEqual(messages, [
+        { role: "system", content: "You are a concise math assistant." },
+        { role: "user", content: "what is 12*7?" },
+      ]);
+      return { content: "84" };
+    },
+  ]);
+  const result = await runAgent({
+    model,
+    tools: [calculator],
+    systemPrompt: "You are a concise math assistant.",
+    input: "what is 12*7?",
+  });
+  assert.equal(result.output, "84");
+  assert.equal(result.stopReason, "final");
+});
+
+test("withAbort attaches a catch handler to losing operations to prevent unhandledRejection", async () => {
+  const unhandled: unknown[] = [];
+  const onUnhandled = (reason: unknown) => { unhandled.push(reason); };
+  process.on("unhandledRejection", onUnhandled);
+  try {
+    const controller = new AbortController();
+    const promise = withAbort(async () => {
+      await delay(30);
+      throw new Error("late operation rejection");
+    }, controller.signal);
+    controller.abort(new Error("cancelled"));
+    await assert.rejects(promise, /cancelled/);
+    await delay(50);
+    assert.deepEqual(unhandled, []);
+  } finally {
+    process.off("unhandledRejection", onUnhandled);
+  }
+});
+
+test("tracks token usage on model_call events and AgentResult.usage, enforcing maxTokens", async () => {
+  const okModel = new ScriptedModel([
+    { content: "", toolCalls: [call()], usage: { inputTokens: 40, outputTokens: 15 } },
+    { content: "84", usage: { inputTokens: 30, outputTokens: 15 } },
+  ]);
+  const ok = await runAgent({ model: okModel, tools: [calculator], input: "12*7", maxTokens: 100 });
+  assert.equal(ok.stopReason, "final");
+  assert.equal(ok.output, "84");
+  assert.deepEqual(ok.usage, { inputTokens: 70, outputTokens: 30, totalTokens: 100 });
+  const modelEvents = ok.trace.filter(event => event.type === "model_call");
+  assert.deepEqual(modelEvents.map(event => event.usage), [
+    { inputTokens: 40, outputTokens: 15 },
+    { inputTokens: 30, outputTokens: 15 },
+  ]);
+
+  let toolExecuted = false;
+  const guardedTool = defineTool({
+    name: "guarded", description: "test", schema: z.object({}),
+    execute: () => { toolExecuted = true; return { ok: true }; },
+  });
+  const overBudgetModel = new ScriptedModel([
+    { content: "", toolCalls: [call("guarded", {})], usage: { inputTokens: 80, outputTokens: 20 } },
+    { content: "unreachable" },
+  ]);
+  const stopped = await runAgent({ model: overBudgetModel, tools: [guardedTool], input: "go", maxTokens: 100 });
+  assert.equal(stopped.stopReason, "max_tokens");
+  assert.equal(stopped.output, "");
+  assert.equal(toolExecuted, false);
+  assert.deepEqual(stopped.usage, { inputTokens: 80, outputTokens: 20, totalTokens: 100 });
+  assert.deepEqual(stopped.trace.at(-1), { type: "stopped", step: 1, durationMs: 0, reason: "max_tokens" });
+
+  for (const maxTokens of [0, -10, 1.5, NaN]) {
+    await assert.rejects(runAgent({ model: new ScriptedModel([]), tools: [], input: "hi", maxTokens }), /maxTokens/);
+  }
+});
+
+test("beforeToolCall approves allowed calls and feeds denials back as tool_error observations", async () => {
+  let executed = 0;
+  const sensitive = defineTool({
+    name: "send_email",
+    description: "Send an email",
+    schema: z.object({ to: z.string() }),
+    execute: ({ to }) => { executed++; return { sentTo: to }; },
+  });
+
+  const model = new ScriptedModel([
+    response(call("send_email", { to: "ceo@example.com" }, "c1")),
+    ({ messages }) => {
+      const last = messages.at(-1);
+      assert.equal(last?.role, "tool");
+      assert.deepEqual(JSON.parse(last!.content), { error: "Tool call denied: External emails require approval" });
+      return response(call("send_email", { to: "team@internal.local" }, "c2"));
+    },
+    { content: "Sent to internal team instead." },
+  ]);
+
+  const result = await runAgent({
+    model,
+    tools: [sensitive],
+    input: "Email update",
+    beforeToolCall: async toolCall => {
+      const parsed = JSON.parse(toolCall.arguments) as { to?: string };
+      if (parsed.to?.endsWith("@internal.local")) return { allow: true };
+      return { allow: false, reason: "External emails require approval" };
+    },
+  });
+
+  assert.equal(result.stopReason, "final");
+  assert.equal(result.output, "Sent to internal team instead.");
+  assert.equal(executed, 1);
+  const errors = result.trace.filter(event => event.type === "tool_error");
+  assert.equal(errors.length, 1);
+  assert.match(errors[0]!.error, /External emails require approval/);
+  assert.equal(result.trace.filter(event => event.type === "tool_result").length, 1);
 });
