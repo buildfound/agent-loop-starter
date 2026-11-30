@@ -55,3 +55,41 @@ test("OpenAI adapter maps function calls and results with a mocked fetch, no net
   ]);
   await assert.rejects(model.complete({ messages: [], tools: [] }), /ended with length/);
 });
+
+test("OpenAI adapter defaults to gpt-4.1-mini, maps system messages, and returns usage", async t => {
+  const oldKey = process.env.OPENAI_API_KEY;
+  const oldModel = process.env.OPENAI_MODEL;
+  process.env.OPENAI_API_KEY = "test-only-key";
+  delete process.env.OPENAI_MODEL;
+  t.after(() => {
+    if (oldKey === undefined) delete process.env.OPENAI_API_KEY;
+    else process.env.OPENAI_API_KEY = oldKey;
+    if (oldModel === undefined) delete process.env.OPENAI_MODEL;
+    else process.env.OPENAI_MODEL = oldModel;
+  });
+
+  const bodies: Record<string, unknown>[] = [];
+  t.mock.method(globalThis, "fetch", async (input: string | URL | Request, init?: RequestInit) => {
+    const request = new Request(input, init);
+    bodies.push(await request.json() as Record<string, unknown>);
+    return new Response(JSON.stringify({
+      choices: [{ finish_reason: "stop", message: { role: "assistant", content: "84" } }],
+      usage: { prompt_tokens: 25, completion_tokens: 4, total_tokens: 29 },
+    }), { headers: { "content-type": "application/json" } });
+  });
+
+  const model = new OpenAIModel();
+  const result = await model.complete({
+    messages: [
+      { role: "system", content: "Be terse." },
+      { role: "user", content: "12*7?" },
+    ],
+    tools: [],
+  });
+  assert.equal(bodies[0]?.model, "gpt-4.1-mini");
+  assert.deepEqual(bodies[0]?.messages, [
+    { role: "system", content: "Be terse." },
+    { role: "user", content: "12*7?" },
+  ]);
+  assert.deepEqual(result, { content: "84", usage: { inputTokens: 25, outputTokens: 4 } });
+});

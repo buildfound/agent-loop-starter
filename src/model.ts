@@ -1,5 +1,10 @@
 export type JsonValue = null | boolean | number | string | JsonValue[] | { [key: string]: JsonValue };
 
+export interface TokenUsage {
+  inputTokens: number;
+  outputTokens: number;
+}
+
 export interface ToolDefinition {
   name: string;
   description: string;
@@ -16,9 +21,11 @@ export interface ToolCall {
 export interface ModelResponse {
   content: string;
   toolCalls?: readonly ToolCall[];
+  usage?: TokenUsage;
 }
 
 export type Message =
+  | { role: "system"; content: string }
   | { role: "user"; content: string }
   | ({ role: "assistant" } & ModelResponse)
   | { role: "tool"; toolCallId: string; name: string; content: string };

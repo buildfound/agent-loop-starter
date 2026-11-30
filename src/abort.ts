@@ -7,11 +7,15 @@ export async function withAbort<T>(operation: () => T | PromiseLike<T>, signal?:
     onAbort = () => reject(signal.reason);
     signal.addEventListener("abort", onAbort, { once: true });
   });
+  const pending = Promise.resolve().then(() => {
+    signal.throwIfAborted();
+    return operation();
+  });
+  // Attach no-op handlers so a late rejection on the losing branch never triggers unhandledRejection.
+  pending.catch(() => {});
+  aborted.catch(() => {});
   try {
-    return await Promise.race([aborted, Promise.resolve().then(() => {
-      signal.throwIfAborted();
-      return operation();
-    })]);
+    return await Promise.race([aborted, pending]);
   } finally {
     signal.removeEventListener("abort", onAbort);
   }

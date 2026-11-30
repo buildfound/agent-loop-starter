@@ -14,11 +14,12 @@ test("offline CLI prints the answer to stdout and trace JSON to stderr", () => {
 });
 
 test("JSON mode writes a complete parseable result to stdout", () => {
-  const result = cli("--offline", "--trace", "json", "what is -12*7?");
+  const result = cli("--offline", "--system", "Be terse.", "--trace", "json", "what is -12*7?");
   assert.equal(result.status, 0, result.stderr);
-  const parsed = JSON.parse(result.stdout) as { output: string; stopReason: string };
+  const parsed = JSON.parse(result.stdout) as { output: string; stopReason: string; usage: { totalTokens: number } };
   assert.equal(parsed.output, "-84");
   assert.equal(parsed.stopReason, "final");
+  assert.equal(parsed.usage.totalTokens, 0);
   assert.equal(result.stderr, "");
 });
 
@@ -30,4 +31,7 @@ test("CLI signals max_steps and validates limits", () => {
   const invalid = cli("--offline", "--max-steps", "0", "12*7");
   assert.equal(invalid.status, 1);
   assert.match(invalid.stderr, /positive integer/);
+  const invalidTokens = cli("--offline", "--max-tokens", "0", "12*7");
+  assert.equal(invalidTokens.status, 1);
+  assert.match(invalidTokens.stderr, /max-tokens/);
 });
